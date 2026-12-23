@@ -390,13 +390,36 @@ internal sealed partial class PulseDeckAudio(Func<IReadOnlyList<string>, string?
     public int? Route(string application, string sink, CancellationToken ct = default)
     {
         var wanted = AppKey(application);
-        if (wanted.Length == 0) return null;
+        return wanted.Length == 0 ? null : RouteWhere(s => AppKey(s.ProcessName) == wanted || AppKey(s.Name) == wanted, sink, ct);
+    }
+
+    /// <summary>
+    /// Moves every stream of the given process ids that carries the row's application name to an output
+    /// (<c>pactl move-sink-input</c>), routing by process: two applications that share a process name (python3) stay
+    /// apart, and matching the name as well, because a sandboxed (Flatpak) client reports its own small process id and
+    /// two of them can share it. Only the streams that exist now move, paused ones included. Returns how many matching
+    /// streams exist (0: none), or null when no positive process id or application name was given, the output is not
+    /// one of the listed outputs, a move failed, or <paramref name="ct"/> was cancelled before the next move (the moves
+    /// already made stay; each pactl call is bounded by its own timeout, as for the other writes).
+    /// </summary>
+    public int? RouteProcesses(IReadOnlyCollection<int> pids, string application, string sink, CancellationToken ct = default)
+    {
+        var appName = (application ?? "").Trim();
+        var set = new HashSet<int>();
+        foreach (var pid in pids)
+            if (pid > 0) set.Add(pid);
+        return set.Count == 0 || appName.Length == 0 ? null
+            : RouteWhere(s => set.Contains(s.Pid) && string.Equals(s.Name.Trim(), appName, StringComparison.OrdinalIgnoreCase), sink, ct);
+    }
+
+    private int? RouteWhere(Func<DeckSession, bool> match, string sink, CancellationToken ct)
+    {
         lock (_writes)
         {
             // fresh: streams come and go, and a stream index from an old listing may belong to another application now
             var audio = Read(fresh: true);
             if (audio is null || !audio.Devices.Any(d => d.Id == sink && d.Direction == "output")) return null;
-            var streams = audio.Sessions.Where(s => AppKey(s.ProcessName) == wanted || AppKey(s.Name) == wanted).ToList();
+            var streams = audio.Sessions.Where(match).ToList();
             foreach (var stream in streams.Where(s => s.DeviceId != sink))
             {
                 if (ct.IsCancellationRequested) return null;

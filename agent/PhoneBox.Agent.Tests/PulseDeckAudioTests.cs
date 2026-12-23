@@ -144,7 +144,7 @@ public sealed class PulseDeckAudioTests
     /// <summary>A fake pactl: answers the listings above and records every other call; <paramref name="starts"/> counts
     /// every process the backend would have started.</summary>
     private static (PulseDeckAudio Audio, List<string> Calls) Fake(string defaultSink = Scarlett, Func<string, bool>? fails = null,
-        List<string>? starts = null, Func<long>? now = null)
+        List<string>? starts = null, Func<long>? now = null, string inputs = Inputs)
     {
         var calls = new List<string>();
         var current = defaultSink;
@@ -156,7 +156,7 @@ public sealed class PulseDeckAudioTests
             {
                 case "list sinks": return Sinks;
                 case "list sources": return Sources;
-                case "list sink-inputs": return Inputs;
+                case "list sink-inputs": return inputs;
                 case "info": return PipeWireInfo(current, Mic);
             }
             calls.Add(line);
@@ -744,6 +744,86 @@ public sealed class PulseDeckAudioTests
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         Assert.Null(audio.Route("firefox", "korvex_ch_musica", cancelled.Token));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public void RoutingByProcessLeavesAnotherAppWithTheSameProcessName()
+    {
+        const string sharedBinaryInputs = """
+            Sink Input #5101
+            	Client: 75
+            	Sink: 60
+            	Corked: no
+            	Mute: no
+            	Volume: front-left: 65536 / 100% / 0.00 dB,   front-right: 65536 / 100% / 0.00 dB
+            	Properties:
+            		application.name = "App One"
+            		application.process.id = "501"
+            		application.process.binary = "python3"
+            Sink Input #5102
+            	Client: 76
+            	Sink: 60
+            	Corked: no
+            	Mute: no
+            	Volume: front-left: 65536 / 100% / 0.00 dB,   front-right: 65536 / 100% / 0.00 dB
+            	Properties:
+            		application.name = "App Two"
+            		application.process.id = "502"
+            		application.process.binary = "python3"
+            """;
+        var (audio, calls) = Fake(inputs: sharedBinaryInputs);
+        Assert.Equal(1, audio.RouteProcesses([501], "App One", "korvex_ch_musica"));
+        Assert.Equal(["move-sink-input 5101 korvex_ch_musica"], calls);
+    }
+
+    [Fact]
+    public void RoutingByProcessAlsoMatchesTheName()
+    {
+        const string sandboxedInputs = """
+            Sink Input #5201
+            	Client: 81
+            	Sink: 60
+            	Corked: no
+            	Mute: no
+            	Volume: front-left: 65536 / 100% / 0.00 dB,   front-right: 65536 / 100% / 0.00 dB
+            	Properties:
+            		application.name = "Flat One"
+            		application.process.id = "2"
+            		application.process.binary = "flat-one"
+            Sink Input #5202
+            	Client: 82
+            	Sink: 60
+            	Corked: no
+            	Mute: no
+            	Volume: front-left: 65536 / 100% / 0.00 dB,   front-right: 65536 / 100% / 0.00 dB
+            	Properties:
+            		application.name = "Flat Two"
+            		application.process.id = "2"
+            		application.process.binary = "flat-two"
+            """;
+        var (audio, calls) = Fake(inputs: sandboxedInputs);
+        Assert.Equal(1, audio.RouteProcesses([2], "Flat One", "korvex_ch_musica"));
+        Assert.Equal(["move-sink-input 5201 korvex_ch_musica"], calls);
+    }
+
+    [Fact]
+    public void RoutingByProcessRefusesNoProcessOrAnUnknownOutput()
+    {
+        var (audio, calls) = Fake();
+        Assert.Null(audio.RouteProcesses([], "Firefox", Scarlett));
+        Assert.Null(audio.RouteProcesses([0], "Firefox", Scarlett));
+        Assert.Null(audio.RouteProcesses([78881], "  ", "korvex_ch_musica"));
+        Assert.Null(audio.RouteProcesses([78881], "Firefox", Mic));
+        Assert.Null(audio.RouteProcesses([78881], "Firefox", "unplugged"));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public void RoutingAProcessThatPlaysNothingMovesNothing()
+    {
+        var (audio, calls) = Fake();
+        Assert.Equal(0, audio.RouteProcesses([99999], "Firefox", "korvex_ch_musica"));
         Assert.Empty(calls);
     }
 

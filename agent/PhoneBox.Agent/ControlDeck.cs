@@ -174,6 +174,16 @@ public sealed partial class ControlDeck : BackgroundService
             .ToArray();
         return audio with { Sessions = sessions };
     }
+
+    /// <summary>Distinct process ids of the active streams grouped under a mixer row ("application:&lt;key&gt;"),
+    /// in ascending order.</summary>
+    internal static int[] RowProcesses(DeckAudio audio, string id) =>
+        [.. audio.Sessions
+            .Where(s => s.Active && s.Pid > 0 && "application:" + ApplicationKey(s) == id)
+            .Select(s => s.Pid)
+            .Distinct()
+            .Order()];
+
     private static string ApplicationKey(DeckSession session)
     {
         var name = session.Name.Trim();

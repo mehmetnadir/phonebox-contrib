@@ -21,6 +21,11 @@ public sealed class ControlDeckCommandTests
             Writes.Add($"route:{application}:{deviceId}");
             return 1;
         }
+        public int? RouteProcesses(IReadOnlyCollection<int> pids, string application, string deviceId, CancellationToken ct)
+        {
+            Writes.Add($"route-pids:{string.Join(',', pids)}:{application}:{deviceId}");
+            return pids.Count;
+        }
         public bool Device(string id,int? volume,bool? muted,int? channel=null)
         {
             Writes.Add("device:"+id);
@@ -125,7 +130,7 @@ public sealed class ControlDeckCommandTests
         Assert.False((await Route("phone-a", null)).Ok);
         Assert.Empty(f.Native.Writes);
         Assert.True((await Route("phone-a", "audio/mixer")).Ok);
-        Assert.Equal(["route:browser-bin:headset"], f.Native.Writes);
+        Assert.Equal(["route-pids:42:Browser:headset"], f.Native.Writes);
     }
 
     [Fact]
@@ -152,7 +157,7 @@ public sealed class ControlDeckCommandTests
     }
 
     [Fact]
-    public async Task MixerRejectsStaleSessionsInvalidOutputsAndOverlongTargets()
+    public async Task MixerRejectsStaleSessionsAndInvalidOutputs()
     {
         using var f = new Fixture(configFields: """
             ,"pages":[{"id":"audio","enabled":true,"widgets":[
@@ -166,9 +171,89 @@ public sealed class ControlDeckCommandTests
         Assert.False((await Route("application:browser", "mic")).Ok);
         Assert.False((await Route("application:browser", "unplugged")).Ok);
         Assert.False((await Route("application:browser", null)).Ok);
-        f.Native.Sessions[0] = f.Native.Sessions[0] with { ProcessName = new string('x', 257) };
-        Assert.False((await Route("application:browser", "headset")).Ok);
         Assert.Empty(f.Native.Writes);
+    }
+
+    [Fact]
+    public async Task AMixerRowRoutesByProcessIdWhateverItsProcessName()
+    {
+        using var f = new Fixture(configFields: """
+            ,"pages":[{"id":"audio","enabled":true,"widgets":[
+              {"id":"mixer","type":"audio-mixer","options":{"routeOutput":true}}]}]
+            """);
+        f.Native.Sessions = [new("stream", "Browser", 42, "speaker", 40, false, 0, new string('x', 257))];
+        Assert.True((await f.Deck.Act("route-application", "application:browser", null, null, null, null, default, "headset", "audio/mixer")).Ok);
+        Assert.Equal(["route-pids:42:Browser:headset"], f.Native.Writes);
+    }
+
+    [Fact]
+    public async Task AMixerRowMovesEveryProcessOfTheAppAndNoOtherApp()
+    {
+        using var f = new Fixture(configFields: """
+            ,"pages":[{"id":"audio","enabled":true,"widgets":[
+              {"id":"mixer","type":"audio-mixer","options":{"routeOutput":true}}]}]
+            """);
+        f.Native.Sessions =
+        [
+            new("s1", "Browser", 42, "speaker", 40, false, 0, "browser-bin"),
+            new("s2", "Browser", 43, "speaker", 40, false, 0, "browser-bin"),
+            new("s3", "Browser", 42, "speaker", 40, false, 0, "browser-bin"),
+            new("s4", "Other", 50, "speaker", 40, false, 0, "browser-bin"),
+            new("s5", "Browser", 44, "speaker", 40, false, 0, "browser-bin", Active: false),
+        ];
+        Assert.True((await f.Deck.Act("route-application", "application:browser", null, null, null, null, default, "headset", "audio/mixer")).Ok);
+        Assert.Equal(["route-pids:42,43:Browser:headset"], f.Native.Writes);
+    }
+
+    [Fact]
+    public void SoundVolumeViewRoutesSendsEveryProcess()
+    {
+        var routes = ControlDeck.SoundVolumeViewRoutes("headset", ["42", "43"]);
+        Assert.Equal(2, routes.Count);
+        Assert.Equal(["/SetAppDefault", "headset", "all", "42"], routes[0]);
+        Assert.Equal(["/SetAppDefault", "headset", "all", "43"], routes[1]);
+    }
+
+    [Fact]
+    public async Task SoundVolumeViewStopsAtTheFirstFailedProcess()
+    {
+        var routes = ControlDeck.SoundVolumeViewRoutes("headset", ["42", "43", "44"]);
+        var seen = new List<string[]>();
+        var ok = await ControlDeck.RunRoutes(routes, args =>
+        {
+            seen.Add(args);
+            return Task.FromResult(seen.Count == 2 ? 1 : 0);
+        });
+        Assert.False(ok);
+        Assert.Equal(2, seen.Count);
+        Assert.Equal("42", seen[0][^1]);
+        Assert.Equal("43", seen[1][^1]);
+
+        var all = new List<string[]>();
+        var succeeded = await ControlDeck.RunRoutes(routes, args =>
+        {
+            all.Add(args);
+            return Task.FromResult(0);
+        });
+        Assert.True(succeeded);
+        Assert.Equal(3, all.Count);
+    }
+
+    [Fact]
+    public async Task TheAudioRouteShortcutRefusesAnOverlongTarget()
+    {
+        var tooLong = new string('x', 257);
+        var atLimit = new string('x', 256);
+        using var f = new Fixture($$"""
+            {"actions":[
+              {"id":"long","label":"Long","kind":"audio-route","target":"{{tooLong}}","device":"headset","enabled":true},
+              {"id":"ok","label":"Ok","kind":"audio-route","target":"{{atLimit}}","device":"headset","enabled":true}
+            ]}
+            """);
+        Assert.False((await f.Act("action", "long")).Ok);
+        Assert.Empty(f.Native.Writes);
+        Assert.True((await f.Act("action", "ok")).Ok);
+        Assert.Equal([$"route:{atLimit}:headset"], f.Native.Writes);
     }
 
     private static AgentConfig Pages(string widgets, bool enabled = true) => System.Text.Json.JsonSerializer.Deserialize<AgentConfig>(

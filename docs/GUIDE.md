@@ -68,7 +68,7 @@ output port. Missing integrations display their setup state. See the [setup and 
 
 To show only some apps in **Application mixer**, tick them under **Applications to show** in the widget's settings; none ticked shows them all. An app is listed while it plays sound, and a ticked app that is not playing now stays ticked.
 
-In **Application mixer**, turn on **Let the phone choose each app's output**, then tap an app's current output to choose another. The row follows the outputs the app is actually using.
+In **Application mixer**, turn on **Let the phone choose each app's output**, then tap an app's current output to choose another. The row follows the outputs the app is actually using. Only the streams playing in that row move, so another app that shares their process name stays where it is.
 
 To leave outputs out of the audio widgets' lists, untick them in **Settings › General › Control Deck** under **Audio outputs shown in PhoneBox** on the computer, then save. An output that is not connected now stays listed there, so it can be shown again. Nothing changes on the computer itself: a volume widget that follows the default output keeps working when that output is hidden, a widget the output was picked on still shows it, an app playing on it keeps its name in the **Application mixer**, and emergency mute still mutes every output.
 

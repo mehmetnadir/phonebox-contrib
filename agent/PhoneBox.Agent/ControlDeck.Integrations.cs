@@ -39,18 +39,34 @@ public sealed partial class ControlDeck
             : "Application routing is not available on this computer";
     }
 
-    private async Task<DeckResult> RouteAudio(string? target, string? device, CancellationToken ct,
-        string? actionId = null, DeckAudio? audio = null)
+    internal static IReadOnlyList<string[]> SoundVolumeViewRoutes(string device, IReadOnlyList<string> targets) =>
+        [.. targets.Select(t => new[] { "/SetAppDefault", device, "all", t })];
+
+    internal static async Task<bool> RunRoutes(IReadOnlyList<string[]> routes, Func<string[], Task<int>> run)
+    {
+        foreach (var args in routes)
+            if (await run(args) != 0) return false;
+        return true;
+    }
+
+    private Task<DeckResult> RouteAudio(string? target, string? device, CancellationToken ct,
+        string? actionId = null, DeckAudio? audio = null) =>
+        RouteAudioCore(string.IsNullOrWhiteSpace(target) ? [] : [target], null, null, device, ct, actionId, audio);
+
+    private async Task<DeckResult> RouteAudioCore(IReadOnlyList<string> targets, IReadOnlyCollection<int>? pids,
+        string? application, string? device, CancellationToken ct, string? actionId = null, DeckAudio? audio = null)
     {
         var native = _native.CanRouteApplications;
         var path = _config.Get().Controls.MixerExecutable;
         if (RouteAudioUnavailable(native, path) is { } unavailable) return new(false, unavailable);
-        if (string.IsNullOrWhiteSpace(target) || target.Length > 256 || device is null
+        if (targets.Count == 0 || targets.Any(t => string.IsNullOrWhiteSpace(t) || t.Length > 256) || device is null
             || !(audio ?? Audio()).Devices.Any(d => d.Id == device && d.Direction == "output"))
             return new(false, "Choose an application and an active output device");
         if (native)
         {
-            var moved = _native.RouteApplication(target, device, ct);
+            var moved = pids is not null && application is not null
+                ? _native.RouteProcesses(pids, application, device, ct)
+                : _native.RouteApplication(targets[0], device, ct);
             Invalidate();
             if (actionId is not null)
                 _actionResults[actionId] = moved switch { > 0 => "Routed", 0 => "Not playing", _ => "Routing request failed" };
@@ -61,13 +77,16 @@ public sealed partial class ControlDeck
                 _ => new(false, "The application routing request failed"),
             };
         }
-        var start = new ProcessStartInfo(path!); // checked above: without native routing the path exists
-        foreach (var arg in new[] { "/SetAppDefault", device, "all", target }) start.ArgumentList.Add(arg);
-        var result = await ToolProcess.RunAsync(start, TimeSpan.FromSeconds(10), ct);
+        var ok = await RunRoutes(SoundVolumeViewRoutes(device, targets), async args =>
+        {
+            var start = new ProcessStartInfo(path!); // checked above: without native routing the path exists
+            foreach (var arg in args) start.ArgumentList.Add(arg);
+            return (await ToolProcess.RunAsync(start, TimeSpan.FromSeconds(10), ct)).ExitCode;
+        });
         Invalidate();
         if (actionId is not null)
-            _actionResults[actionId] = result.ExitCode == 0 ? "Routing requested" : "Routing request failed";
-        return new(result.ExitCode == 0, result.ExitCode == 0 ? null : "The application routing request failed");
+            _actionResults[actionId] = ok ? "Routing requested" : "Routing request failed";
+        return new(ok, ok ? null : "The application routing request failed");
     }
 
     private async Task<DeckResult> RouteMixerApplication(string id, string? output, string? widget, string? deviceId,
@@ -89,10 +108,12 @@ public sealed partial class ControlDeck
             || app.ProcessName?.Contains(f, StringComparison.OrdinalIgnoreCase) == true)))
             return new(false, "The application is not playing any audio right now");
 
-        var target = _native.CanRouteApplications
-            ? (string.IsNullOrWhiteSpace(app.ProcessName) ? app.Name : app.ProcessName)
-            : app.Pid.ToString(CultureInfo.InvariantCulture);
-        return await RouteAudio(target, output, ct, audio: audio);
+        var pids = RowProcesses(audio, id);
+        if (pids.Length == 0)
+            return new(false, "The application is not playing any audio right now");
+
+        var targets = pids.Select(p => p.ToString(CultureInfo.InvariantCulture)).ToArray();
+        return await RouteAudioCore(targets, pids, app.Name, output, ct, audio: audio);
     }
 
     internal static bool MixerParameter(string name) => Regex.IsMatch(name,
